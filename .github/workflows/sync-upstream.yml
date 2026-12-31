@@ -78,6 +78,11 @@ jobs:
           chmod +x android/gradlew
           ./gradlew assembleDebug --no-daemon -PversionName="${{ steps.version.outputs.version }}"
 
+      - name: Rename APK to repo name
+        if: steps.changes.outputs.has_changes == 'true'
+        run: |
+          mv android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/streambert-tv.apk
+
       - name: Commit version bump and build artifacts (if any)
         if: steps.changes.outputs.has_changes == 'true'
         run: |
@@ -93,12 +98,12 @@ jobs:
             echo "No files changed after build."
           fi
 
-      - name: Upload APK artifact
+      - name: Upload APK artifact (renamed)
         if: steps.changes.outputs.has_changes == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: streambert-tv
+          path: android/app/build/outputs/apk/debug/streambert-tv.apk
 
       - name: Summary
         if: steps.changes.outputs.has_changes == 'false'
