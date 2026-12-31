@@ -59,23 +59,32 @@ jobs:
         if: steps.changes.outputs.has_changes == 'true'
         run: npx capacitor sync android
 
-      - name: Build Android debug APK
+      - name: Bump semantic version (patch)
         if: steps.changes.outputs.has_changes == 'true'
         run: |
-          # Ensure Android SDK is available (ubuntu-latest has preinstalled tools)
-          chmod +x android/gradlew
-          ./gradlew assembleDebug --no-daemon
+          npm version patch --message "chore: bump version on upstream sync"
 
-      - name: Commit and push changes (if any)
+      - name: Get new version string
+        if: steps.changes.outputs.has_changes == 'true'
+        id: version
+        run: echo "version=$(npm pkg get version)" >> $GITHUB_OUTPUT
+
+      - name: Build Android debug APK with version name
+        if: steps.changes.outputs.has_changes == 'true'
+        run: |
+          chmod +x android/gradlew
+          ./gradlew assembleDebug --no-daemon -PversionName="${{ steps.version.outputs.version }}"
+
+      - name: Commit version bump and build artifacts (if any)
         if: steps.changes.outputs.has_changes == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # Stage changed files (dist/, android/ assets, etc.)
-          git add dist/ android/ package-lock.json
+          # Stage changed files (dist/, android/ assets, version bump in package.json, lockfile)
+          git add dist/ android/ package-lock.json package.json
           # Check if there is anything to commit
           if ! git diff --cached --quiet; then
-            git commit -m "chore: sync from upstream and rebuild (auto-generated)"
+            git commit -m "chore: sync from upstream, bump version and rebuild (auto-generated)"
             git push origin main
           else
             echo "No files changed after build."
