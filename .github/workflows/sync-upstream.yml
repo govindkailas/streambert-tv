@@ -46,6 +46,9 @@ jobs:
             echo "::set-output name=has_changes::false"
           elif [ -n "$(git log main..upstream/main)" ]; then
             echo "::set-output name=has_changes::true"
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            # Manual trigger: treat as if there are changes
+            echo "::set-output name=has_changes::true"
           else
             echo "::set-output name=has_changes::false"
           fi
