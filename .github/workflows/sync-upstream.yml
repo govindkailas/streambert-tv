@@ -1,0 +1,94 @@
+name: Weekly Upstream Sync & Build
+
+on:
+  schedule:
+    # Run every Sunday at 04:00 UTC
+    - cron: '0 4 * * 0'
+  workflow_dispatch:
+    # Allows manual triggering from the Actions tab
+    inputs:
+      reason:
+        description: 'Reason for manual trigger'
+        required: false
+        default: 'Manual trigger'
+
+jobs:
+  sync-and-build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # needed to push changes back to the repo
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Add upstream remote (if not present)
+        run: |
+          git remote add upstream https://github.com/truelockmc/streambert.git || true
+          git fetch upstream
+
+      - name: Check for upstream changes
+        id: changes
+        run: |
+          # Determine if upstream main has commits not in local main
+          if [ -n "$(git log upstream/main..main)" ]; then
+            echo "::set-output name=has_changes::false"
+          elif [ -n "$(git log main..upstream/main)" ]; then
+            echo "::set-output name=has_changes::true"
+          else
+            echo "::set-output name=has_changes::false"
+          fi
+
+      - name: If changes, build web assets
+        if: steps.changes.outputs.has_changes == 'true'
+        run: |
+          npm run build   # runs vite build, outputs to dist/
+
+      - name: Sync Capacitor assets to Android
+        if: steps.changes.outputs.has_changes == 'true'
+        run: npx capacitor sync android
+
+      - name: Build Android debug APK
+        if: steps.changes.outputs.has_changes == 'true'
+        run: |
+          # Ensure Android SDK is available (ubuntu-latest has preinstalled tools)
+          chmod +x android/gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Commit and push changes (if any)
+        if: steps.changes.outputs.has_changes == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Stage changed files (dist/, android/ assets, etc.)
+          git add dist/ android/ package-lock.json
+          # Check if there is anything to commit
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: sync from upstream and rebuild (auto-generated)"
+            git push origin main
+          else
+            echo "No files changed after build."
+          fi
+
+      - name: Upload APK artifact
+        if: steps.changes.outputs.has_changes == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Summary
+        if: steps.changes.outputs.has_changes == 'false'
+        run: |
+          echo "No new upstream changes detected on main branch. Nothing to do."
