@@ -23,7 +23,9 @@ jobs:
       contents: write  # needed to push changes back to the repo
       packages: read
     env:
+      # Export the `force` input so every step can see it
       FORCE: ${{ inputs.force }}
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -46,51 +48,50 @@ jobs:
 
       - name: Check for upstream changes
         id: changes
+        # Use GITHUB_ENV so the variable is available for the rest of the job
         run: |
-          # Determine if upstream main has commits not in local main
-          if [ -n "$(git log upstream/main..main)" ]; then
-            echo "::set-output name=has_changes::false"
+          if [ "${FORCE}" = "true" ]; then
+            echo "has_changes=true" >> $GITHUB_ENV
+          elif [ -n "$(git log upstream/main..main)" ]; then
+            echo "has_changes=false" >> $GITHUB_ENV
           elif [ -n "$(git log main..upstream/main)" ]; then
-            echo "::set-output name=has_changes::true"
-          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${FORCE}" = "true" ]; then
-            # Manual trigger with --force flag: treat as if there are changes
-            echo "::set-output name=has_changes::true"
+            echo "has_changes=true" >> $GITHUB_ENV
           else
-            echo "::set-output name=has_changes::false"
+            echo "has_changes=false" >> $GITHUB_ENV
           fi
 
-      - name: If changes, build web assets
-        if: steps.changes.outputs.has_changes == 'true'
+      - name: If changes (or forced), build web assets
+        if: ${{ env.has_changes == 'true' || env.FORCE == 'true' }}
         run: |
           npm run build   # runs vite build, outputs to dist/
 
       - name: Sync Capacitor assets to Android
-        if: steps.changes.outputs.has_changes == 'true'
+        if: ${{ env.has_changes == 'true' || env.FORCE == 'true' }}
         run: npx capacitor sync android
 
       - name: Bump semantic version (patch)
-        if: steps.changes.outputs.has_changes == 'true'
+        if: ${{ env.has_changes == 'true' || env.FORCE == 'true' }}
         run: |
           npm version patch --message "chore: bump version on upstream sync"
 
       - name: Get new version string
-        if: steps.changes.outputs.has_changes == 'true'
+        if: ${{ env.has_changes == 'true' || env.FORCE == 'true' }}
         id: version
         run: echo "version=$(npm pkg get version)" >> $GITHUB_OUTPUT
 
       - name: Build Android debug APK with version name
-        if: steps.changes.outputs.has_changes == 'true'
+        if: ${{ env.has_changes == 'true' || env.FORCE == 'true' }}
         run: |
           chmod +x android/gradlew
           ./gradlew assembleDebug --no-daemon -PversionName="${{ steps.version.outputs.version }}"
 
       - name: Rename APK to repo name
-        if: steps.changes.outputs.has_changes == 'true'
+        if: ${{ env.has_changes == 'true' || env.FORCE == 'true' }}
         run: |
           mv android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/streambert-tv.apk
 
       - name: Commit version bump and build artifacts (if any)
-        if: steps.changes.outputs.has_changes == 'true'
+        if: ${{ env.has_changes == 'true' || env.FORCE == 'true' }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -105,13 +106,13 @@ jobs:
           fi
 
       - name: Upload APK artifact (renamed)
-        if: steps.changes.outputs.has_changes == 'true'
+        if: ${{ env.has_changes == 'true' || env.FORCE == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: streambert-tv
           path: android/app/build/outputs/apk/debug/streambert-tv.apk
 
       - name: Summary
-        if: steps.changes.outputs.has_changes == 'false'
+        if: ${{ env.has_changes == 'false' && env.FORCE != 'true' }}
         run: |
           echo "No new upstream changes detected on main branch. Nothing to do."
