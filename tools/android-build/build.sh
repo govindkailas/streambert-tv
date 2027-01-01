@@ -16,6 +16,16 @@ for v in streambert-android-sdk streambert-gradle streambert-node-modules; do
   container volume inspect "$v" >/dev/null 2>&1 || container volume create "$v" >/dev/null
 done
 
+# One fixed debug key, so every build installs over the last one without
+# wiping app data. CI uses the same key (ANDROID_DEBUG_KEYSTORE secret).
+KEYSTORE="${STREAMBERT_KEYSTORE:-$HOME/.config/streambert-tv/debug.keystore}"
+keystore_mount=()
+if [ -f "$KEYSTORE" ]; then
+  keystore_mount=(-v "$(dirname "$KEYSTORE")":/keystore)
+else
+  echo "warning: $KEYSTORE not found; using a throwaway debug key" >&2
+fi
+
 version_name="${VERSION_NAME:-$(node -p "require('$ROOT/package.json').version")-dev}"
 
 container run --rm --arch amd64 -c "${CPUS:-4}" -m "${MEMORY:-6g}" \
@@ -24,6 +34,7 @@ container run --rm --arch amd64 -c "${CPUS:-4}" -m "${MEMORY:-6g}" \
   -v streambert-node-modules:/work/node_modules \
   -v streambert-android-sdk:/opt/android-sdk \
   -v streambert-gradle:/root/.gradle \
+  "${keystore_mount[@]}" \
   "$IMAGE"
 
 echo "APK: $ROOT/android/app/build/outputs/apk/debug/app-debug.apk"

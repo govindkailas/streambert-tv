@@ -129,7 +129,16 @@ jobs:
       - name: Build Android debug APK
         if: ${{ env.has_changes == 'true' }}
         working-directory: android
+        env:
+          # Fixed debug key so each release installs over the previous one
+          ANDROID_DEBUG_KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE }}
         run: |
+          if [ -n "${ANDROID_DEBUG_KEYSTORE}" ]; then
+            mkdir -p ~/.android
+            echo "${ANDROID_DEBUG_KEYSTORE}" | base64 -d > ~/.android/debug.keystore
+          else
+            echo "::warning::ANDROID_DEBUG_KEYSTORE not set; APK is signed with a throwaway key"
+          fi
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon -PversionName="${VERSION}" -PversionCode="${{ github.run_number }}"
 

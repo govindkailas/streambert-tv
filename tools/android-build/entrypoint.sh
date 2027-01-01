@@ -16,6 +16,11 @@ if [ ! -f node_modules/.package-lock.json ] || ! cmp -s package-lock.json node_m
   cp package-lock.json node_modules/.lock-snapshot
 fi
 
+if [ -f /keystore/debug.keystore ]; then
+  mkdir -p /root/.android
+  cp /keystore/debug.keystore /root/.android/debug.keystore
+fi
+
 npm run build
 npx capacitor sync android
 

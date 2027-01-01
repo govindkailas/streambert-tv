@@ -21,6 +21,12 @@ public class MainActivity extends BridgeActivity {
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
         webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
 
+        // Without touch, the WebView never gets Android input focus on its
+        // own, so text fields can't connect to the Fire TV keyboard.
+        webView.setFocusable(true);
+        webView.setFocusableInTouchMode(true);
+        webView.requestFocus();
+
         // The app has no browser history, so the default Back behaviour closes
         // it. Forward Back to the web app instead (src/platform/android.js);
         // the remote's Home button still leaves the app.
