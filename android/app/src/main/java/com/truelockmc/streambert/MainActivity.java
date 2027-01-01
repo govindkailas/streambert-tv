@@ -4,6 +4,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.webkit.CookieManager;
 import android.webkit.WebView;
 import androidx.activity.EdgeToEdge;
@@ -26,6 +27,7 @@ public class MainActivity extends BridgeActivity {
     // Set by the web app while an embedded player is open (src/platform/android.js).
     private volatile boolean captureArmed = false;
     private volatile String captureEmbedUrl = null;
+    private volatile long captureStartMs = 0;
     private volatile String webUserAgent = null;
 
     @Override
@@ -71,9 +73,11 @@ public class MainActivity extends BridgeActivity {
                         detail.put("durationMs", data.getLongExtra(PlayerActivity.RESULT_DURATION_MS, 0));
                         String error = data.getStringExtra(PlayerActivity.RESULT_ERROR);
                         if (error != null) detail.put("error", error);
+                        detail.put("changeSource", data.getBooleanExtra(PlayerActivity.RESULT_CHANGE_SOURCE, false));
                     }
                 } catch (Exception ignored) {
                 }
+                PlayerActivity.progressListener = null;
                 dispatchToWeb("streambert:native-player-closed", detail);
             });
 
@@ -87,12 +91,23 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    // The remote's Menu button opens the source list of an open player.
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_MENU) {
+            if (event.getAction() == KeyEvent.ACTION_UP) dispatchToWeb("streambert:android-menu", null);
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
     private void onWebMessage(String data) {
         try {
             JSONObject msg = new JSONObject(data);
             switch (msg.optString("type")) {
                 case "arm-stream-capture":
                     captureEmbedUrl = msg.optString("embedUrl", null);
+                    captureStartMs = Math.max(0, msg.optLong("startMs", 0));
                     captureArmed = true;
                     break;
                 case "disarm-stream-capture":
@@ -124,8 +139,19 @@ public class MainActivity extends BridgeActivity {
             .putExtra(PlayerActivity.EXTRA_URL, url)
             .putExtra(PlayerActivity.EXTRA_REFERER, referer)
             .putExtra(PlayerActivity.EXTRA_ORIGIN, origin)
-            .putExtra(PlayerActivity.EXTRA_USER_AGENT, userAgent);
+            .putExtra(PlayerActivity.EXTRA_USER_AGENT, userAgent)
+            .putExtra(PlayerActivity.EXTRA_START_MS, captureStartMs);
         runOnUiThread(() -> {
+            // The web app records watch progress from these (resume, watched).
+            PlayerActivity.progressListener = (positionMs, durationMs) -> {
+                JSONObject detail = new JSONObject();
+                try {
+                    detail.put("positionMs", positionMs);
+                    detail.put("durationMs", durationMs);
+                } catch (Exception ignored) {
+                }
+                dispatchToWeb("streambert:native-player-progress", detail);
+            };
             // Silence the embedded player before the native one starts.
             dispatchToWeb("streambert:native-player-open", null);
             playerLauncher.launch(intent);

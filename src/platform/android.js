@@ -25,6 +25,8 @@ const isCapacitorNative =
   !window.electron &&
   !!window.Capacitor?.isNativePlatform?.();
 
+let lastFocusedTitle = null; // see focusPlayOnNewTitle()
+
 if (isCapacitorNative) {
   document.documentElement.dataset.platform = "android";
   disableDesktopUpdateCheck();
@@ -44,17 +46,116 @@ function handleNativePlayer() {
     frame._tvEmbedUrl = frame.getAttribute("src");
     frame._tvRawSetAttribute("src", "about:blank"); // stop web audio
   });
+  window.addEventListener("streambert:android-menu", () => {
+    const frame = activePlayerFrame();
+    if (frame) openSourcePicker(frame);
+  });
+  window.addEventListener("streambert:native-player-progress", (e) => {
+    const frame = activePlayerFrame();
+    if (frame) recordProgress(frame, e.detail);
+  });
   window.addEventListener("streambert:native-player-closed", (e) => {
     const frame = activePlayerFrame();
     if (!frame) return;
-    if (e.detail?.error && frame._tvEmbedUrl) {
-      // Stream failed: bring the embed back (without re-capturing) so another
-      // source can be picked from the player's source menu.
-      frame._tvRawSetAttribute("src", frame._tvEmbedUrl);
+    const detail = e.detail || {};
+    if (!detail.error) recordProgress(frame, detail);
+    // "Source" pressed, or the stream failed: let the user pick another.
+    if (detail.changeSource || detail.error) {
+      openSourcePicker(frame);
       return;
     }
     closePlayer();
   });
+  // Picking the source that is already active changes nothing in the page,
+  // so reload it here; a different one sets a new src (and re-arms).
+  window.addEventListener(
+    "click",
+    (e) => {
+      if (!e.target.closest?.(".source-dropdown__item")) return;
+      const frame = activePlayerFrame();
+      if (!frame?._tvPicking) return;
+      frame._tvPicking = false;
+      setTimeout(() => {
+        if (frame.isConnected && frame.getAttribute("src") === "about:blank" && frame._tvEmbedUrl) {
+          frame.setAttribute("src", frame._tvEmbedUrl);
+        }
+      }, 300);
+    },
+    true,
+  );
+}
+
+// Open the page's own source menu over the (blank) player and focus it.
+function openSourcePicker(frame) {
+  const button = frame
+    .closest(".player-wrap")
+    ?.querySelector(".player-overlay-group .player-overlay-btn");
+  if (!button) {
+    closePlayer();
+    return;
+  }
+  // A source still loading (or failing) in the page: stop it first.
+  const src = frame.getAttribute("src");
+  if (src && src !== "about:blank") {
+    postNative({ type: "disarm-stream-capture" });
+    frame._tvEmbedUrl = src;
+    frame._tvRawSetAttribute("src", "about:blank");
+  }
+  frame._tvPicking = true;
+  if (!document.querySelector(".source-dropdown")) button.click();
+  setTimeout(() => {
+    const item =
+      document.querySelector(".source-dropdown__item--active") ||
+      document.querySelector(".source-dropdown__item");
+    if (item) setGamepadFocus(item, { scroll: false });
+  }, 100);
+}
+
+// The pages track watch progress by polling the player's <video> (see the
+// executeJavaScript shim). Native playback stands in for it, and the resume
+// point is stored where the pages keep it ("dlTime_<progressKey>", seconds).
+function recordProgress(frame, { positionMs, durationMs } = {}) {
+  if (!(durationMs > 0) || !(positionMs >= 0)) return;
+  const secs = positionMs / 1000;
+  frame._tvProgress = {
+    currentTime: secs,
+    duration: durationMs / 1000,
+    // Marks the position as user-chosen, so the pages' "quality change
+    // reset" guard never tries to seek the (absent) web video.
+    recentUserSeek: true,
+    lastUserSeekTo: secs,
+  };
+  const key = progressKeyFor(frame._tvEmbedUrl || frame.getAttribute("src"));
+  if (key) localStorage.setItem(RESUME_PREFIX + key, JSON.stringify(Math.floor(secs)));
+}
+
+const RESUME_PREFIX = "streambert_dlTime_";
+
+// The pages' progress key from an embed URL: movie_<id> or tv_<id>_s<S>e<E>.
+// Sources addressed by TMDB id use /movie/<id>, /tv/<id>/<s>/<e> or
+// tmdb-movie-<id> style paths; others simply don't resume.
+function progressKeyFor(src) {
+  let path;
+  try {
+    path = new URL(src).pathname;
+  } catch {
+    return null;
+  }
+  let m = path.match(/(?:^|[/-])tv[/-](\d+)\/(\d+)\/(\d+)/);
+  if (m) return `tv_${m[1]}_s${m[2]}e${m[3]}`;
+  m = path.match(/(?:^|[/-])movie[/-](\d+)(?:[/?]|$)/);
+  return m ? `movie_${m[1]}` : null;
+}
+
+function resumeMsFor(src) {
+  const key = progressKeyFor(src);
+  if (!key) return 0;
+  try {
+    const secs = JSON.parse(localStorage.getItem(RESUME_PREFIX + key));
+    return secs > 0 ? secs * 1000 : 0;
+  } catch {
+    return 0;
+  }
 }
 
 // Close the open player the way the app's gamepad "leave player" does
@@ -90,6 +191,8 @@ function showPlayerFullscreen() {
       border-radius: 0 !important;
     }
     html[data-platform="android"] .player-wrap::before { display: none; }
+    html[data-platform="android"] .player-wrap { background: #000; }
+    html[data-platform="android"] .player-wrap iframe[src="about:blank"] { visibility: hidden !important; }
     html[data-platform="android"] .player-wrap iframe.gamepad-focused {
       outline: 4px solid var(--accent, #e50914);
       outline-offset: -4px;
@@ -100,7 +203,10 @@ function showPlayerFullscreen() {
   let hadPlayer = false;
   const tag = () => {
     const wraps = document.querySelectorAll(".player-wrap");
-    if (hadPlayer && wraps.length === 0) postNative({ type: "disarm-stream-capture" });
+    if (hadPlayer && wraps.length === 0) {
+      postNative({ type: "disarm-stream-capture" });
+      lastFocusedTitle = null; // player closed: back onto Play
+    }
     hadPlayer = wraps.length > 0;
     for (const el of wraps) {
       if (el.classList.contains(PLAYER_OVERLAY_CLASS)) continue;
@@ -109,12 +215,30 @@ function showPlayerFullscreen() {
       const frame = el.querySelector("iframe");
       if (frame) setGamepadFocus(frame, { scroll: false });
     }
+    if (!hadPlayer) focusPlayOnNewTitle();
   };
   new MutationObserver(tag).observe(document.body, {
     childList: true,
     subtree: true,
   });
   tag();
+}
+
+// Opening a movie puts the remote on its Play button, so one Select plays it.
+// Once per title, so it never pulls focus back while the user looks around.
+function focusPlayOnNewTitle() {
+  const title = document.querySelector(".detail-hero .detail-title")?.textContent;
+  if (!title) {
+    lastFocusedTitle = null;
+    return;
+  }
+  if (title === lastFocusedTitle) return;
+  const play = document.querySelector(
+    ".detail-hero .detail-actions .btn-primary:not([disabled])",
+  );
+  if (!play) return;
+  lastFocusedTitle = title;
+  setGamepadFocus(play, { scroll: false });
 }
 
 function activePlayerFrame() {
@@ -250,6 +374,8 @@ function makeIframeWebview(frame) {
       frame._tvExit = false;
       return Promise.resolve();
     }
+    // The pages' progress poll reads the <video>; answer with native playback.
+    if (code.includes("duration: v.duration")) return Promise.resolve(frame._tvProgress ?? null);
     return Promise.reject(new Error("executeJavaScript is not available on Android"));
   };
   frame.insertCSS = () => Promise.resolve("");
@@ -274,7 +400,9 @@ function makeIframeWebview(frame) {
 function armStreamCapture(frame, src) {
   setTimeout(() => {
     if (!frame.isConnected || !frame.closest(".player-wrap")) return;
-    if (/^https?:/i.test(src)) postNative({ type: "arm-stream-capture", embedUrl: src });
+    if (!/^https?:/i.test(src)) return;
+    frame._tvProgress = null;
+    postNative({ type: "arm-stream-capture", embedUrl: src, startMs: resumeMsFor(src) });
   }, 0);
 }
 

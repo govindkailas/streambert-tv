@@ -2,8 +2,17 @@ package com.truelockmc.streambert;
 
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.widget.TextView;
 import android.view.KeyEvent;
+import android.view.View;
 import android.view.WindowManager;
 import android.widget.Toast;
 import androidx.annotation.NonNull;
@@ -12,6 +21,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
@@ -36,11 +46,21 @@ public class PlayerActivity extends AppCompatActivity {
     static final String EXTRA_REFERER = "referer";
     static final String EXTRA_ORIGIN = "origin";
     static final String EXTRA_USER_AGENT = "userAgent";
+    static final String EXTRA_START_MS = "startMs";
     static final String RESULT_POSITION_MS = "positionMs";
     static final String RESULT_DURATION_MS = "durationMs";
     static final String RESULT_ERROR = "error";
+    static final String RESULT_CHANGE_SOURCE = "changeSource";
+
+    interface ProgressListener {
+        void onProgress(long positionMs, long durationMs);
+    }
+
+    /** Set by MainActivity while this player is open; called on the main thread. */
+    static volatile ProgressListener progressListener;
 
     private static final long SEEK_MS = 10_000;
+    private static final long PROGRESS_INTERVAL_MS = 5_000;
 
     private ExoPlayer player;
     private PlayerView playerView;
@@ -49,6 +69,16 @@ public class PlayerActivity extends AppCompatActivity {
     private boolean retriedWithoutReferer = false;
     private DefaultHttpDataSource.Factory http;
     private MediaItem mediaItem;
+    private long startMs;
+    private boolean changeSource = false;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable progressTick = new Runnable() {
+        @Override
+        public void run() {
+            reportProgress();
+            handler.postDelayed(this, PROGRESS_INTERVAL_MS);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -65,6 +95,8 @@ public class PlayerActivity extends AppCompatActivity {
             finish();
             return;
         }
+
+        startMs = intent.getLongExtra(EXTRA_START_MS, 0);
 
         Map<String, String> headers = new HashMap<>();
         putIfPresent(headers, "Referer", intent.getStringExtra(EXTRA_REFERER));
@@ -84,12 +116,18 @@ public class PlayerActivity extends AppCompatActivity {
         player.addListener(new Player.Listener() {
             @Override
             public void onPlaybackStateChanged(int state) {
-                // Hosts that transcode on the fly serve a growing (EVENT)
-                // playlist, which ExoPlayer treats as live and joins at the
-                // newest segment. A movie should start from the beginning.
+                // Resume where the user left off, unless that was the end
+                // credits. Otherwise start at 0: hosts that transcode on the
+                // fly serve a growing (EVENT) playlist, which ExoPlayer treats
+                // as live and joins at the newest segment.
                 if (state == Player.STATE_READY && !startApplied) {
                     startApplied = true;
-                    if (player.isCurrentMediaItemDynamic() && player.getCurrentPosition() > 5_000) {
+                    long duration = player.getDuration();
+                    boolean resumable = startMs > 0
+                        && (duration == C.TIME_UNSET || startMs < duration - 60_000);
+                    if (resumable) {
+                        player.seekTo(startMs);
+                    } else if (player.isCurrentMediaItemDynamic() && player.getCurrentPosition() > 5_000) {
                         player.seekTo(0);
                     }
                 }
@@ -130,6 +168,53 @@ public class PlayerActivity extends AppCompatActivity {
         playerView.setShowPreviousButton(false);
         playerView.setPlayer(player);
         setContentView(playerView);
+        addSourceButton();
+        handler.postDelayed(progressTick, PROGRESS_INTERVAL_MS);
+    }
+
+    /** "Source" in the controls' bottom row: back to the app's source list. */
+    private void addSourceButton() {
+        ViewGroup row = playerView.findViewById(androidx.media3.ui.R.id.exo_basic_controls);
+        if (row == null) return;
+        TextView button = new TextView(this);
+        button.setText("Source");
+        button.setTextColor(Color.WHITE);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        button.setGravity(Gravity.CENTER);
+        int padH = dp(14), padV = dp(6);
+        button.setPadding(padH, padV, padH, padV);
+        button.setFocusable(true);
+        button.setClickable(true);
+        GradientDrawable focused = new GradientDrawable();
+        focused.setCornerRadius(dp(6));
+        focused.setColor(0x55FFFFFF);
+        GradientDrawable normal = new GradientDrawable();
+        normal.setCornerRadius(dp(6));
+        normal.setStroke(dp(1), 0x88FFFFFF);
+        StateListDrawable background = new StateListDrawable();
+        background.addState(new int[] {android.R.attr.state_focused}, focused);
+        background.addState(new int[] {}, normal);
+        button.setBackground(background);
+        button.setOnClickListener(v -> {
+            changeSource = true;
+            finish();
+        });
+        ViewGroup.MarginLayoutParams lp = new ViewGroup.MarginLayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMarginEnd(dp(8));
+        row.addView(button, 0, lp);
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private void reportProgress() {
+        ProgressListener listener = progressListener;
+        if (listener == null || player == null) return;
+        long duration = player.getDuration();
+        if (duration == C.TIME_UNSET || duration <= 0) return;
+        listener.onProgress(player.getCurrentPosition(), duration);
     }
 
     private static boolean isRefusal(PlaybackException e) {
@@ -148,17 +233,47 @@ public class PlayerActivity extends AppCompatActivity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        // Left/Right always seek (the settings menu is its own window and
-        // keeps its keys). OK toggles playback while the controls are
-        // hidden; once shown, it presses the focused control.
+        // Left/Right seek, except on the bottom-row buttons, where they move
+        // between them. Down (controls shown) goes to that row, Up leaves it.
+        // OK toggles playback while the controls are hidden; once shown, it
+        // presses the focused control. The settings menu is its own window.
+        if (event.getKeyCode() == KeyEvent.KEYCODE_MENU) {
+            // Same as the "Source" button.
+            if (event.getAction() == KeyEvent.ACTION_UP) {
+                changeSource = true;
+                finish();
+            }
+            return true;
+        }
+        boolean onButtons = isOnBottomButtons();
         if (player != null && event.getAction() == KeyEvent.ACTION_DOWN) {
             switch (event.getKeyCode()) {
+                case KeyEvent.KEYCODE_DPAD_DOWN:
+                    if (!onButtons && playerView.isControllerFullyVisible()) {
+                        View settings = playerView.findViewById(androidx.media3.ui.R.id.exo_settings);
+                        if (settings != null && settings.isShown() && settings.requestFocus()) {
+                            playerView.showController();
+                            return true;
+                        }
+                    }
+                    break;
+                case KeyEvent.KEYCODE_DPAD_UP:
+                    if (onButtons) {
+                        playerView.requestFocus();
+                        playerView.showController();
+                        return true;
+                    }
+                    break;
                 case KeyEvent.KEYCODE_DPAD_LEFT:
+                    if (onButtons) break;
+                    // fall through
                 case KeyEvent.KEYCODE_MEDIA_REWIND:
                     player.seekBack();
                     playerView.showController();
                     return true;
                 case KeyEvent.KEYCODE_DPAD_RIGHT:
+                    if (onButtons) break;
+                    // fall through
                 case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
                     player.seekForward();
                     playerView.showController();
@@ -178,6 +293,8 @@ public class PlayerActivity extends AppCompatActivity {
             switch (event.getKeyCode()) {
                 case KeyEvent.KEYCODE_DPAD_LEFT:
                 case KeyEvent.KEYCODE_DPAD_RIGHT:
+                    if (onButtons) break;
+                    return true;
                 case KeyEvent.KEYCODE_MEDIA_REWIND:
                 case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
                 case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
@@ -189,9 +306,24 @@ public class PlayerActivity extends AppCompatActivity {
         return super.dispatchKeyEvent(event) || playerView.dispatchKeyEvent(event);
     }
 
+    /** Focus is on a button in the controls' bottom row (settings, subtitles). */
+    private boolean isOnBottomButtons() {
+        View focused = getCurrentFocus();
+        View bar = playerView == null ? null
+            : playerView.findViewById(androidx.media3.ui.R.id.exo_bottom_bar);
+        for (View v = focused; v != null && bar != null; ) {
+            if (v == bar) return playerView.isControllerFullyVisible();
+            v = v.getParent() instanceof View ? (View) v.getParent() : null;
+        }
+        return false;
+    }
+
     @Override
     public void finish() {
+        handler.removeCallbacks(progressTick);
+        reportProgress();
         Intent result = new Intent();
+        if (changeSource) result.putExtra(RESULT_CHANGE_SOURCE, true);
         if (player != null) {
             result.putExtra(RESULT_POSITION_MS, player.getCurrentPosition());
             result.putExtra(RESULT_DURATION_MS, player.getDuration());
@@ -210,6 +342,7 @@ public class PlayerActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        handler.removeCallbacks(progressTick);
         if (player != null) {
             player.release();
             player = null;
