@@ -131,7 +131,65 @@ npm run dist
 > - **libcrypt.so.1 error:** `sudo pacman -S libxcrypt-compat`
 > - **http-parser dependency error:** `yay -S http-parser` (from AUR)
 
+## Fire TV / Android TV Installation
+
+This section describes how to get the Streambert app running on a Fire TV device (or any Android TV) using the Capacitor‑Android wrapper that is already part of this repository.
+
+### Prerequisites
+- **Node.js** (≥ 20) and **npm**/Yarn installed on your development machine.
+- **Android SDK** and **adb** (part of Android Studio) installed and `adb` available in your `PATH`.
+- **Git** installed.
+
+### Build the web assets
+```bash
+npm run build   # runs Vite and produces the `dist/` folder
+```
+
+### Sync assets to the Android project
+```bash
+npx capacitor sync android
+```
+This copies the freshly built `dist/` into `android/app/src/main/assets/public`, which the WebView inside the Android app will serve.
+
+### Build the debug APK (signed debug, suitable for sideload)
+```bash
+# Ensure the Android project is up‑to‑date
+./gradlew assembleDebug --no-daemon
+```
+The generated APK can be found at:
+```
+android/app/build/outputs/apk/debug/streambert-tv.apk
+```
+(Notice the APK is named **streambert‑tv.apk** as configured in the CI workflow.)
+
+### Install on Fire TV
+1. Enable **Developer options** on the Fire TV stick/box:
+   - Go to **Settings → My Fire TV → About** and press the **Select** button repeatedly on **Fire TV Edition** until **Developer options** appears.
+   - Turn on **USB debugging**.
+2. Connect the Fire TV to your development machine via USB (or use the same Wi‑Fi network with `adb over network`).
+3. Install the debug APK:
+   ```bash
+   adb install -r android/app/build/outputs/apk/debug/streambert-tv.apk
+   ```
+   The `-r` flag keeps your existing app data if you are re‑installing.
+
+4. The Streambert icon will appear on the Fire TV home screen. If you want a custom launcher icon, replace the files in `android/app/src/main/res/mipmap‑*/ic_launcher*.png` (see the [icon guide](./ICONS.md) for the required densities).
+
+### Updating the app
+Whenever you change the React code:
+1. Run `npm run build` again.
+2. Run `npx capacitor sync android`.
+3. Re‑install with `adb install -r ...`.
+
+### Notes
+- The workflow you added (`.github/workflows/sync-upstream.yml`) automates the above steps on every weekly sync or when you manually trigger it with the **Force build** flag.
+- The APK’s `versionName` is taken from `package.json` (currently `2.7.0` → `2.7.1` after each sync). If you need a different `versionCode`, you can adjust `android/app/build.gradle`.
+- Make sure your Fire TV device remains authorized; otherwise `adb` will prompt for confirmation.
+
 ## License
+This project is open-source software licensed under the GNU General Public License v3.0 [(GPL-3.0)](LICENSE).
+
+Forks may be created but they MUST stay open-sourced.
 This project is open-source software licensed under the GNU General Public License v3.0 [(GPL-3.0)](LICENSE).
 
 Forks may be created but they MUST stay open-sourced.
