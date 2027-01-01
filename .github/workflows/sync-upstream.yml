@@ -11,6 +11,10 @@ on:
         description: 'Reason for manual trigger'
         required: false
         default: 'Manual trigger'
+      force:
+        description: 'Force build even if no upstream changes'
+        required: false
+        default: 'false'
 
 jobs:
   sync-and-build:
@@ -18,6 +22,8 @@ jobs:
     permissions:
       contents: write  # needed to push changes back to the repo
       packages: read
+    env:
+      FORCE: ${{ inputs.force }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -46,8 +52,8 @@ jobs:
             echo "::set-output name=has_changes::false"
           elif [ -n "$(git log main..upstream/main)" ]; then
             echo "::set-output name=has_changes::true"
-          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            # Manual trigger: treat as if there are changes
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${FORCE}" = "true" ]; then
+            # Manual trigger with --force flag: treat as if there are changes
             echo "::set-output name=has_changes::true"
           else
             echo "::set-output name=has_changes::false"
