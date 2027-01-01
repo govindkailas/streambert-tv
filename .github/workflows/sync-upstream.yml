@@ -16,6 +16,10 @@ on:
         required: false
         default: 'false'
 
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
 jobs:
   sync-and-build:
     runs-on: ubuntu-latest
@@ -23,101 +27,110 @@ jobs:
       contents: write  # needed to push changes back to the repo
       packages: read
     env:
-      # Export the `force` input so every step can see it
+      # Export the `force` input so every step can see it (empty on schedule)
       FORCE: ${{ inputs.force }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0  # full history is needed to merge upstream
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Fetch upstream
+        run: |
+          git remote add upstream https://github.com/truelockmc/streambert.git || true
+          git fetch upstream main
+
+      - name: Check for upstream changes
+        # Use GITHUB_ENV so the variable is available for the rest of the job
+        run: |
+          behind=$(git rev-list --count HEAD..upstream/main)
+          echo "Fork is ${behind} commit(s) behind upstream/main"
+          if [ "${behind}" -gt 0 ] || [ "${FORCE}" = "true" ]; then
+            echo "has_changes=true" >> "$GITHUB_ENV"
+          else
+            echo "has_changes=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Merge upstream into main
+        if: ${{ env.has_changes == 'true' }}
+        run: |
+          if ! git merge --no-edit upstream/main -m "chore: merge upstream truelockmc/streambert"; then
+            echo "::error::Merge conflict with upstream. Resolve it locally, push, and re-run."
+            git merge --abort
+            exit 1
+          fi
 
       - name: Setup Node.js
+        if: ${{ env.has_changes == 'true' }}
         uses: actions/setup-node@v4
         with:
           node-version: '24'
           cache: 'npm'
 
+      - name: Setup Java
+        if: ${{ env.has_changes == 'true' }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'gradle'
+
       - name: Install dependencies
+        if: ${{ env.has_changes == 'true' }}
         run: npm ci
 
       - name: Verify dependencies
+        if: ${{ env.has_changes == 'true' }}
         run: |
           npm ls --depth=0
           node -e "require('react'); require('react-dom'); require('hls.js'); require('i18next'); require('scripts'); console.log('All core dependencies loaded')"
 
-      - name: Add upstream remote (if not present)
-        run: |
-          git remote add upstream https://github.com/truelockmc/streambert.git || true
-          git fetch upstream
-
-      - name: Check for upstream changes
-        id: changes
-        # Use GITHUB_ENV so the variable is available for the rest of the job
-        run: |
-          if [ "${FORCE}" = "true" ]; then
-            echo "has_changes=true" >> $GITHUB_ENV
-          elif [ -n "$(git log upstream/main..main)" ]; then
-            echo "has_changes=false" >> $GITHUB_ENV
-          elif [ -n "$(git log main..upstream/main)" ]; then
-            echo "has_changes=true" >> $GITHUB_ENV
-          else
-            echo "has_changes=false" >> $GITHUB_ENV
-          fi
-
-      - name: If changes (or forced), build web assets
-        if: ${{ env.has_changes == 'true' || env.FORCE == 'true' }}
-        run: |
-          npm run build   # runs vite build, outputs to dist/
+      - name: Build web assets
+        if: ${{ env.has_changes == 'true' }}
+        run: npm run build   # runs vite build, outputs to dist/
 
       - name: Sync Capacitor assets to Android
-        if: ${{ env.has_changes == 'true' || env.FORCE == 'true' }}
+        if: ${{ env.has_changes == 'true' }}
         run: npx capacitor sync android
 
-      - name: Bump semantic version (patch)
-        if: ${{ env.has_changes == 'true' || env.FORCE == 'true' }}
+      - name: Compute version
+        if: ${{ env.has_changes == 'true' }}
+        # Upstream version + fork build number; package.json is left untouched so
+        # upstream version bumps never conflict with the fork.
         run: |
-          npm version patch --message "chore: bump version on upstream sync"
+          echo "VERSION=$(node -p "require('./package.json').version")-tv.${{ github.run_number }}" >> "$GITHUB_ENV"
 
-      - name: Get new version string
-        if: ${{ env.has_changes == 'true' || env.FORCE == 'true' }}
-        id: version
-        run: echo "version=$(npm pkg get version)" >> $GITHUB_OUTPUT
-
-      - name: Build Android debug APK with version name
-        if: ${{ env.has_changes == 'true' || env.FORCE == 'true' }}
+      - name: Build Android debug APK
+        if: ${{ env.has_changes == 'true' }}
+        working-directory: android
         run: |
-          chmod +x android/gradlew
-          ./gradlew assembleDebug --no-daemon -PversionName="${{ steps.version.outputs.version }}"
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon -PversionName="${VERSION}" -PversionCode="${{ github.run_number }}"
 
       - name: Rename APK to repo name
-        if: ${{ env.has_changes == 'true' || env.FORCE == 'true' }}
+        if: ${{ env.has_changes == 'true' }}
         run: |
           mv android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/streambert-tv.apk
 
-      - name: Commit version bump and build artifacts (if any)
-        if: ${{ env.has_changes == 'true' || env.FORCE == 'true' }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # Stage changed files (dist/, android/ assets, version bump in package.json, lockfile)
-          git add dist/ android/ package-lock.json package.json
-          # Check if there is anything to commit
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: sync from upstream, bump version and rebuild (auto-generated)"
-            git push origin main
-          else
-            echo "No files changed after build."
-          fi
+      - name: Push upstream merge
+        if: ${{ env.has_changes == 'true' }}
+        # dist/ and synced Android assets are gitignored; only the merge is pushed
+        run: git push origin HEAD:main
 
-      - name: Upload APK artifact (renamed)
-        if: ${{ env.has_changes == 'true' || env.FORCE == 'true' }}
+      - name: Upload APK artifact
+        if: ${{ env.has_changes == 'true' }}
         uses: actions/upload-artifact@v4
         with:
-          name: streambert-tv
+          name: streambert-tv-${{ env.VERSION }}
           path: android/app/build/outputs/apk/debug/streambert-tv.apk
 
       - name: Summary
-        if: ${{ env.has_changes == 'false' && env.FORCE != 'true' }}
+        if: ${{ env.has_changes != 'true' }}
         run: |
           echo "No new upstream changes detected on main branch. Nothing to do."
