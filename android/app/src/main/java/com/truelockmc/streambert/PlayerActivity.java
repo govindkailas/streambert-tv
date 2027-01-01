@@ -123,23 +123,39 @@ public class PlayerActivity extends AppCompatActivity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        // With the controls hidden, the D-pad acts directly on playback; once
-        // they are shown it moves between the controls as usual.
-        if (player != null && event.getAction() == KeyEvent.ACTION_DOWN
-                && !playerView.isControllerFullyVisible()) {
+        // Left/Right always seek (the settings menu is its own window and
+        // keeps its keys). OK toggles playback while the controls are
+        // hidden; once shown, it presses the focused control.
+        if (player != null && event.getAction() == KeyEvent.ACTION_DOWN) {
             switch (event.getKeyCode()) {
                 case KeyEvent.KEYCODE_DPAD_LEFT:
+                case KeyEvent.KEYCODE_MEDIA_REWIND:
                     player.seekBack();
                     playerView.showController();
                     return true;
                 case KeyEvent.KEYCODE_DPAD_RIGHT:
+                case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
                     player.seekForward();
                     playerView.showController();
                     return true;
                 case KeyEvent.KEYCODE_DPAD_CENTER:
                 case KeyEvent.KEYCODE_ENTER:
+                    if (playerView.isControllerFullyVisible()) break;
+                    // fall through
+                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
                     if (player.isPlaying()) player.pause(); else player.play();
                     playerView.showController();
+                    return true;
+                default:
+                    break;
+            }
+        } else if (event.getAction() == KeyEvent.ACTION_UP) {
+            switch (event.getKeyCode()) {
+                case KeyEvent.KEYCODE_DPAD_LEFT:
+                case KeyEvent.KEYCODE_DPAD_RIGHT:
+                case KeyEvent.KEYCODE_MEDIA_REWIND:
+                case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
                     return true;
                 default:
                     break;

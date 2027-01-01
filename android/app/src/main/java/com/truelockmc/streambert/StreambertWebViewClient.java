@@ -9,6 +9,7 @@ import com.getcapacitor.BridgeWebViewClient;
 import java.io.ByteArrayInputStream;
 import java.util.Collections;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Capacitor's client plus what Electron's webRequest hooks do on desktop:
@@ -24,6 +25,10 @@ final class StreambertWebViewClient extends BridgeWebViewClient {
     private static final Map<String, String> CORS =
         Collections.singletonMap("Access-Control-Allow-Origin", "*");
 
+    // Ad loaders that embeds inline on rotating domains, e.g. the "confirm
+    // you're not a robot" QR overlay: https://<random>/r6b379bda464b3/154554
+    private static final Pattern AD_LOADER_PATH = Pattern.compile("^/r[A-Za-z0-9]{10,16}/\\d{5,7}$");
+
     private final Blocklist blocklist;
     private final StreamListener streamListener;
 
@@ -38,7 +43,9 @@ final class StreambertWebViewClient extends BridgeWebViewClient {
         Uri url = request.getUrl();
         String host = url.getHost();
         if (host != null && !host.equals("localhost")) {
-            if (blocklist.isBlocked(host, url.getPath())) {
+            String path = url.getPath();
+            if (blocklist.isBlocked(host, path)
+                    || (path != null && !request.isForMainFrame() && AD_LOADER_PATH.matcher(path).matches())) {
                 return new WebResourceResponse("text/plain", "utf-8", 204, "No Content",
                     CORS, new ByteArrayInputStream(new byte[0]));
             }
