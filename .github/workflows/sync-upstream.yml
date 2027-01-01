@@ -24,8 +24,7 @@ jobs:
   sync-and-build:
     runs-on: ubuntu-latest
     permissions:
-      contents: write  # needed to push changes back to the repo
-      packages: read
+      contents: write  # push the upstream merge and create releases
     env:
       # Export the `force` input so every step can see it (empty on schedule)
       FORCE: ${{ inputs.force }}
@@ -35,6 +34,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0  # full history is needed to merge upstream
+          # GITHUB_TOKEN cannot push commits that touch .github/workflows/.
+          # Add a SYNC_PAT secret (with workflow scope) if upstream edits its CI.
+          token: ${{ secrets.SYNC_PAT || github.token }}
 
       - name: Configure git identity
         run: |
@@ -51,6 +53,7 @@ jobs:
         run: |
           behind=$(git rev-list --count HEAD..upstream/main)
           echo "Fork is ${behind} commit(s) behind upstream/main"
+          echo "BEFORE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           if [ "${behind}" -gt 0 ] || [ "${FORCE}" = "true" ]; then
             echo "has_changes=true" >> "$GITHUB_ENV"
           else
@@ -61,9 +64,24 @@ jobs:
         if: ${{ env.has_changes == 'true' }}
         run: |
           if ! git merge --no-edit upstream/main -m "chore: merge upstream truelockmc/streambert"; then
-            echo "::error::Merge conflict with upstream. Resolve it locally, push, and re-run."
-            git merge --abort
-            exit 1
+            # Conflicts in upstream CI files are expected (the fork deletes them);
+            # anything else needs a human.
+            other=$(git diff --name-only --diff-filter=U | grep -v '^\.github/workflows/' || true)
+            if [ -n "${other}" ]; then
+              echo "::error::Merge conflict with upstream in: ${other}. Resolve it locally, push, and re-run."
+              git merge --abort
+              exit 1
+            fi
+          fi
+          # The fork keeps only its own workflow; drop any upstream CI it brings in
+          extra=$(git ls-files .github/workflows | sort -u | grep -v '^\.github/workflows/sync-upstream\.yml$' || true)
+          if [ -n "${extra}" ]; then
+            git rm -q -f ${extra}
+          fi
+          if [ -f .git/MERGE_HEAD ]; then
+            git commit --no-edit
+          elif ! git diff --cached --quiet; then
+            git commit -m "chore: drop upstream CI workflows"
           fi
 
       - name: Setup Node.js
@@ -104,7 +122,9 @@ jobs:
         # Upstream version + fork build number; package.json is left untouched so
         # upstream version bumps never conflict with the fork.
         run: |
-          echo "VERSION=$(node -p "require('./package.json').version")-tv.${{ github.run_number }}" >> "$GITHUB_ENV"
+          upstream_version=$(node -p "require('./package.json').version")
+          echo "UPSTREAM_VERSION=${upstream_version}" >> "$GITHUB_ENV"
+          echo "VERSION=${upstream_version}-tv.${{ github.run_number }}" >> "$GITHUB_ENV"
 
       - name: Build Android debug APK
         if: ${{ env.has_changes == 'true' }}
@@ -123,12 +143,36 @@ jobs:
         # dist/ and synced Android assets are gitignored; only the merge is pushed
         run: git push origin HEAD:main
 
-      - name: Upload APK artifact
+      - name: Publish GitHub release
         if: ${{ env.has_changes == 'true' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: streambert-tv-${{ env.VERSION }}
-          path: android/app/build/outputs/apk/debug/streambert-tv.apk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v${VERSION}"
+          apk=android/app/build/outputs/apk/debug/streambert-tv.apk
+          {
+            echo "Fire TV / Android TV build of upstream [truelockmc/streambert](https://github.com/truelockmc/streambert) v${UPSTREAM_VERSION}."
+            echo
+            echo "Install: \`adb install -r streambert-tv.apk\`"
+            echo
+            echo "### Changes since previous build"
+            changes=$(git log --no-merges --format='- %s (%h)' "${BEFORE_SHA}..HEAD")
+            if [ -n "${changes}" ]; then
+              echo "${changes}"
+            else
+              echo "No upstream changes (forced rebuild: ${{ inputs.reason || 'scheduled' }})."
+            fi
+          } > release-notes.md
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            # Re-run of the same run number: replace the APK
+            gh release upload "${tag}" "${apk}" --clobber
+          else
+            gh release create "${tag}" "${apk}" \
+              --title "Streambert TV ${VERSION}" \
+              --notes-file release-notes.md \
+              --target "$(git rev-parse HEAD)" \
+              --latest
+          fi
 
       - name: Summary
         if: ${{ env.has_changes != 'true' }}
