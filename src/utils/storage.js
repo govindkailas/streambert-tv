@@ -168,16 +168,33 @@ export function formatBytes(bytes) {
 const _isElectronSecure =
   typeof window !== "undefined" && !!window.electron?.secureGet;
 
+// streambert-tv: the Android app has no keychain; its WebView localStorage is
+// private to the app, so keep secrets there instead of dropping them.
+const _isCapacitorNative =
+  typeof window !== "undefined" &&
+  !!window.Capacitor?.isNativePlatform?.();
+const _nativeSecureKey = (key) => "streambert_secure_" + key;
+
 export const secureStorage = {
   /** Read an encrypted value. Returns null if not set. */
   async get(key) {
-    if (!_isElectronSecure) return null;
+    if (!_isElectronSecure) {
+      if (_isCapacitorNative)
+        return localStorage.getItem(_nativeSecureKey(key)) || null;
+      return null;
+    }
     return window.electron.secureGet(key);
   },
 
   /** Write an encrypted value. Pass null/empty to delete. */
   async set(key, value) {
-    if (!_isElectronSecure) return;
+    if (!_isElectronSecure) {
+      if (_isCapacitorNative) {
+        if (value) localStorage.setItem(_nativeSecureKey(key), value);
+        else localStorage.removeItem(_nativeSecureKey(key));
+      }
+      return;
+    }
     return window.electron.secureSet(key, value ?? "");
   },
 };
