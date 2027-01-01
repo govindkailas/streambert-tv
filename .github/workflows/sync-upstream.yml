@@ -147,6 +147,8 @@ jobs:
         if: ${{ env.has_changes == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          # Without this, gh picks the `upstream` remote and targets truelockmc/streambert
+          GH_REPO: ${{ github.repository }}
         run: |
           tag="v${VERSION}"
           apk=android/app/build/outputs/apk/debug/streambert-tv.apk
