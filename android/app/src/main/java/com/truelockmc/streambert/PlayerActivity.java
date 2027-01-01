@@ -18,6 +18,7 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.ui.PlayerView;
@@ -45,6 +46,9 @@ public class PlayerActivity extends AppCompatActivity {
     private PlayerView playerView;
     private String error;
     private boolean startApplied = false;
+    private boolean retriedWithoutReferer = false;
+    private DefaultHttpDataSource.Factory http;
+    private MediaItem mediaItem;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -66,7 +70,7 @@ public class PlayerActivity extends AppCompatActivity {
         putIfPresent(headers, "Referer", intent.getStringExtra(EXTRA_REFERER));
         putIfPresent(headers, "Origin", intent.getStringExtra(EXTRA_ORIGIN));
 
-        DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
+        http = new DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(headers);
         String userAgent = intent.getStringExtra(EXTRA_USER_AGENT);
@@ -93,6 +97,16 @@ public class PlayerActivity extends AppCompatActivity {
 
             @Override
             public void onPlayerError(@NonNull PlaybackException e) {
+                // Hosts disagree on Referer: some need the embed's (403
+                // without), others refuse any (429 with). Retry once bare.
+                if (!retriedWithoutReferer && isRefusal(e)) {
+                    retriedWithoutReferer = true;
+                    http.setDefaultRequestProperties(new HashMap<>());
+                    player.setMediaItem(mediaItem);
+                    player.prepare();
+                    player.play();
+                    return;
+                }
                 error = e.getErrorCodeName();
                 Toast.makeText(PlayerActivity.this,
                     "Stream failed (" + error + "). Try another source.", Toast.LENGTH_LONG).show();
@@ -102,7 +116,8 @@ public class PlayerActivity extends AppCompatActivity {
 
         MediaItem.Builder item = new MediaItem.Builder().setUri(url);
         if (url.contains(".m3u8")) item.setMimeType(MimeTypes.APPLICATION_M3U8);
-        player.setMediaItem(item.build());
+        mediaItem = item.build();
+        player.setMediaItem(mediaItem);
         player.prepare();
         player.setPlayWhenReady(true);
 
@@ -115,6 +130,16 @@ public class PlayerActivity extends AppCompatActivity {
         playerView.setShowPreviousButton(false);
         playerView.setPlayer(player);
         setContentView(playerView);
+    }
+
+    private static boolean isRefusal(PlaybackException e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof HttpDataSource.InvalidResponseCodeException) {
+                int code = ((HttpDataSource.InvalidResponseCodeException) t).responseCode;
+                return code == 401 || code == 403 || code == 429;
+            }
+        }
+        return false;
     }
 
     private static void putIfPresent(Map<String, String> map, String key, String value) {

@@ -107,8 +107,8 @@ public class MainActivity extends BridgeActivity {
     }
 
     // Called on a WebView network thread.
-    private void onStreamFound(String url, Map<String, String> requestHeaders) {
-        if (!captureArmed) return;
+    private synchronized boolean onStreamFound(String url, Map<String, String> requestHeaders) {
+        if (!captureArmed) return false;
         captureArmed = false;
 
         String embed = captureEmbedUrl;
@@ -130,6 +130,7 @@ public class MainActivity extends BridgeActivity {
             dispatchToWeb("streambert:native-player-open", null);
             playerLauncher.launch(intent);
         });
+        return true;
     }
 
     private static String header(Map<String, String> headers, String name) {
