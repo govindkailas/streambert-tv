@@ -28,7 +28,9 @@ fi
 
 version_name="${VERSION_NAME:-$(node -p "require('$ROOT/package.json').version")-dev}"
 
-container run --rm --arch amd64 -c "${CPUS:-4}" -m "${MEMORY:-6g}" \
+# Entrypoint from the repo, not the copy baked into the image, so script
+# changes apply without REBUILD_IMAGE.
+container run --rm --arch amd64 --entrypoint /work/tools/android-build/entrypoint.sh -c "${CPUS:-4}" -m "${MEMORY:-6g}" \
   -e VERSION_NAME="$version_name" -e VERSION_CODE="${VERSION_CODE:-1}" \
   -v "$ROOT":/work \
   -v streambert-node-modules:/work/node_modules \

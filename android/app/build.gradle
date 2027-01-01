@@ -36,6 +36,11 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
+    // streambert-tv: native playback of captured streams, web message bridge
+    implementation "androidx.media3:media3-exoplayer:1.11.2"
+    implementation "androidx.media3:media3-exoplayer-hls:1.11.2"
+    implementation "androidx.media3:media3-ui:1.11.2"
+    implementation "androidx.webkit:webkit:${rootProject.ext.androidxWebkitVersion}"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
@@ -51,3 +56,13 @@ try {
 } catch(Exception e) {
     logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
 }
+
+// streambert-tv: share the desktop app's ad/tracker list (BLOCKED_HOSTS in
+// index.js) with the Android WebView filter.
+def blocklistFile = file("src/main/assets/blocked-hosts.txt")
+tasks.register("extractBlocklist", Exec) {
+    inputs.file(rootProject.file("../index.js"))
+    outputs.file(blocklistFile)
+    commandLine "node", rootProject.file("../tools/android-build/extract-blocklist.mjs").absolutePath, blocklistFile.absolutePath
+}
+preBuild.dependsOn("extractBlocklist")
