@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Build the debug APK in an Apple container (https://github.com/apple/container).
+#   tools/android-build/build.sh            # APK -> android/app/build/outputs/apk/debug/app-debug.apk
+#   REBUILD_IMAGE=1 tools/android-build/build.sh
+# Env: VERSION_NAME (default "<package.json version>-dev"), VERSION_CODE (default 1).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+IMAGE=streambert-tv-android-build
+
+if [ -n "${REBUILD_IMAGE:-}" ] || ! container image inspect "$IMAGE" >/dev/null 2>&1; then
+  container build --arch amd64 -t "$IMAGE" -f "$ROOT/tools/android-build/Containerfile" "$ROOT/tools/android-build"
+fi
+
+for v in streambert-android-sdk streambert-gradle streambert-node-modules; do
+  container volume inspect "$v" >/dev/null 2>&1 || container volume create "$v" >/dev/null
+done
+
+version_name="${VERSION_NAME:-$(node -p "require('$ROOT/package.json').version")-dev}"
+
+container run --rm --arch amd64 -c "${CPUS:-4}" -m "${MEMORY:-6g}" \
+  -e VERSION_NAME="$version_name" -e VERSION_CODE="${VERSION_CODE:-1}" \
+  -v "$ROOT":/work \
+  -v streambert-node-modules:/work/node_modules \
+  -v streambert-android-sdk:/opt/android-sdk \
+  -v streambert-gradle:/root/.gradle \
+  "$IMAGE"
+
+echo "APK: $ROOT/android/app/build/outputs/apk/debug/app-debug.apk"

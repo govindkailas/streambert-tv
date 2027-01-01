@@ -1,0 +1,32 @@
+# Android APK build environment for streambert-tv (fork-only tooling).
+# amd64 on purpose: Google ships aapt2 for x86-64 Linux only; on Apple
+# silicon this runs under Rosetta. Used by tools/android-build/build.sh.
+FROM docker.io/library/eclipse-temurin:21-jdk-noble
+
+ARG NODE_VERSION=24.12.0
+ARG CMDLINE_TOOLS=13114758
+
+ENV ANDROID_HOME=/opt/android-sdk \
+    ANDROID_SDK_ROOT=/opt/android-sdk \
+    GRADLE_USER_HOME=/root/.gradle \
+    PATH=/opt/node/bin:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools:$PATH
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl unzip git ca-certificates xz-utils \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /opt/node \
+ && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+    | tar -xJ -C /opt/node --strip-components=1
+
+# Command-line tools live outside ANDROID_HOME so a cache volume mounted on
+# the SDK dir doesn't hide them; AGP downloads platforms/build-tools on demand.
+RUN mkdir -p /opt/cmdline-tools \
+ && curl -fsSL -o /tmp/clt.zip "https://dl.google.com/android/repository/commandlinetools-linux-${CMDLINE_TOOLS}_latest.zip" \
+ && unzip -q /tmp/clt.zip -d /opt/cmdline-tools \
+ && rm /tmp/clt.zip
+
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
+WORKDIR /work
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
